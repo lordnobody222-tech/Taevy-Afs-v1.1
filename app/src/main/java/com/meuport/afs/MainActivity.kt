@@ -1,0 +1,339 @@
+package com.meuport.afs
+
+import android.app.AlertDialog
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.*
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+
+class MainActivity : AppCompatActivity() {
+
+    private enum class ClipboardMode { COPY, MOVE }
+
+    private data class ClipboardItem(
+        val sourceFile: File,
+        val mode: ClipboardMode
+    )
+
+    private var currentDir: File = Environment.getExternalStorageDirectory()
+    private var viewingArchive: AfsArchive? = null
+    private var viewingAfsFile: File? = null
+    private var clipboardItem: ClipboardItem? = null
+
+    private var bgVideoView: VideoView? = null
+    private lateinit var tvPathHeader: TextView
+    private lateinit var listView: ListView
+    private lateinit var miniProgressBar: LinearLayout
+    private lateinit var tvMiniProgress: TextView
+    private lateinit var fabMenuPanel: LinearLayout
+    private lateinit var btnFabToggle: Button
+
+    private var isFabExpanded = false
+
+    private var progressDialog: AlertDialog? = null
+    private var tvDialogTitle: TextView? = null
+    private var tvDialogSub: TextView? = null
+    private var progressBarWidget: ProgressBar? = null
+    private var tvPercent: TextView? = null
+    private var cancelFlag = AtomicBoolean(false)
+    private var isTaskRunning = false
+
+    private var pendingExtractAfs: File? = null
+    private var pendingRebuildDir: File? = null
+
+    private val greenPrimary = Color.parseColor("#16A34A")
+    private val greenBright = Color.parseColor("#22C55E")
+    private val greenDark = Color.parseColor("#071A0E")
+    private val greenBorder = Color.parseColor("#15803D")
+
+    private val folderPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri == null) return@registerForActivityResult
+        val destPath = resolveFolderPath(treeUri)
+        val afs = pendingExtractAfs
+        pendingExtractAfs = null
+        if (destPath != null && afs != null) {
+            startExtractTask(afs, File(destPath))
+        } else {
+            toast("Não foi possível aceder à pasta escolhida.")
+        }
+    }
+
+    private val refAfsPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@registerForActivityResult
+        val srcDir = pendingRebuildDir
+        pendingRebuildDir = null
+        if (srcDir != null) {
+            val refFile = copyUriToTemp(uri)
+            if (refFile != null) {
+                startRebuildTask(refFile, srcDir)
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        requestStoragePermissionIfNeeded()
+
+        window.statusBarColor = Color.BLACK
+        window.navigationBarColor = Color.BLACK
+
+        val rootFrame = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val videoView = VideoView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            val rawId = resources.getIdentifier("fundo_taevy", "raw", packageName)
+            if (rawId != 0) {
+                setVideoURI(Uri.parse("android.resource://$packageName/$rawId"))
+                setOnPreparedListener { mp: MediaPlayer ->
+                    mp.isLooping = true
+                    mp.setVolume(0f, 0f)
+                    start()
+                }
+            }
+        }
+        bgVideoView = videoView
+
+        val mainColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#88000000"))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(32, 32, 32, 20)
+            setBackgroundColor(Color.parseColor("#CC000000"))
+        }
+
+        val badgeTy = TextView(this).apply {
+            text = "TY"
+            setTextColor(greenBright)
+            textSize = 20f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(greenDark)
+                cornerRadius = 18f
+                setStroke(2, greenBright)
+            }
+            layoutParams = LinearLayout.LayoutParams(104, 104).apply {
+                rightMargin = 24
+            }
+        }
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val tvAppName = TextView(this).apply {
+            text = "Taevy AFS"
+            setTextColor(Color.WHITE)
+            textSize = 22f
+            setTypeface(null, Typeface.BOLD)
+        }
+
+        val tvVersion = TextView(this).apply {
+            text = "v1.1"
+            setTextColor(greenBright)
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(16, 4, 16, 4)
+            background = GradientDrawable().apply {
+                setColor(greenDark)
+                cornerRadius = 12f
+                setStroke(1, greenBorder)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                leftMargin = 14
+            }
+        }
+
+        titleRow.addView(tvAppName)
+        titleRow.addView(tvVersion)
+
+        val tvSubtitle = TextView(this).apply {
+            text = "Gerenciador & Editor AFS"
+            setTextColor(Color.parseColor("#86A38F"))
+            textSize = 12f
+        }
+
+        titleCol.addView(titleRow)
+        titleCol.addView(tvSubtitle)
+
+        val btnSettings = TextView(this).apply {
+            text = "⚙"
+            setTextColor(greenBright)
+            textSize = 22f
+            setPadding(20, 12, 12, 12)
+            setOnClickListener { showAppSettingsMenu() }
+        }
+
+        header.addView(badgeTy)
+        header.addView(titleCol)
+        header.addView(btnSettings)
+
+        val pathBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(24, 16, 24, 16)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#D906110A"))
+                setStroke(2, greenBorder)
+            }
+        }
+
+        val btnUp = TextView(this).apply {
+            text = "◀"
+            setTextColor(greenBright)
+            textSize = 16f
+            setPadding(16, 8, 24, 8)
+            setOnClickListener { navigateUp() }
+        }
+
+        tvPathHeader = TextView(this).apply {
+            setTextColor(Color.parseColor("#D1FAE5"))
+            textSize = 13f
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        pathBar.addView(btnUp)
+        pathBar.addView(tvPathHeader)
+
+        listView = ListView(this).apply {
+            setBackgroundColor(Color.parseColor("#66000000"))
+            dividerHeight = 1
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
+        miniProgressBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(32, 24, 32, 24)
+            visibility = View.GONE
+            background = makeGreenGradientDrawable()
+            setOnClickListener {
+                progressDialog?.show()
+                visibility = View.GONE
+            }
+        }
+
+        tvMiniProgress = TextView(this).apply {
+            text = "Tarefa em segundo plano... (Toque para abrir)"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+        }
+        miniProgressBar.addView(tvMiniProgress)
+
+        mainColumn.addView(header)
+        mainColumn.addView(pathBar)
+        mainColumn.addView(listView)
+        mainColumn.addView(miniProgressBar)
+
+        val fabContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END
+            ).apply {
+                setMargins(28, 28, 36, 48)
+            }
+        }
+
+        fabMenuPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = 20
+            }
+        }
+
+        val row7z = createFabActionRow("Criar Arquivo 7z", "7z") {
+            setFabExpanded(false)
+            showCreateArchiveDialog()
+        }
+        val rowFolder = createFabActionRow("Criar Pasta", "📁") {
+            setFabExpanded(false)
+            showCreateFolderDialog()
+        }
+        val rowFile = createFabActionRow("Criar Arquivo", "📄") {
+            setFabExpanded(false)
+            showCreateFileDialog()
+        }
+
+        fabMenuPanel.addView(row7z)
+        fabMenuPanel.addView(rowFolder)
+        fabMenuPanel.addView(rowFile)
+
+        btnFabToggle = Button(this).apply {
+            text = "+"
+            setTextColor(Color.WHITE)
+            textSize = 26f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(greenPrimary)
+                setStroke(3, greenBright)
+            }
+            layoutParams = LinearLayout.LayoutParams(148, 148)
+            setOnClickListener {
+                setFabExpanded(!
