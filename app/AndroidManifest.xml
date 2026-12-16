@@ -9,8 +9,10 @@
 
     <application
         android:allowBackup="true"
+        android:icon="@drawable/ic_capa_taevy"
         android:label="Taevy AFS"
         android:requestLegacyExternalStorage="true"
+        android:roundIcon="@drawable/ic_capa_taevy"
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.NoActionBar">
 
@@ -26,3 +28,80 @@
     </application>
 
 </manifest>
+```[cite: 6]
+
+### 2. Ecrã de capa dentro da app (`MainActivity.kt`)
+Se quiseres que ao abrir a app apareça primeiro uma **capa** por cima da interface (ou até tocares para entrar / passar automaticamente), basta sobrepor uma `capaOverlay` (`FrameLayout`) no `rootFrame` do `MainActivity.kt`:
+
+```kotlin
+val capaOverlay = FrameLayout(this).apply {
+    setBackgroundColor(Color.parseColor("#E6040D07"))
+    layoutParams = FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT,
+        FrameLayout.LayoutParams.MATCH_PARENT
+    )
+}
+
+val capaCard = LinearLayout(this).apply {
+    orientation = LinearLayout.VERTICAL
+    gravity = Gravity.CENTER
+    setPadding(48, 56, 48, 56)
+    background = GradientDrawable().apply {
+        setColor(Color.parseColor("#CC071A0E"))
+        cornerRadius = 28f
+        setStroke(3, greenBright)
+    }
+    layoutParams = FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        Gravity.CENTER
+    )
+}
+
+val capaBadge = TextView(this).apply {
+    text = "TY"
+    setTextColor(greenBright)
+    textSize = 32f
+    setTypeface(null, Typeface.BOLD)
+    gravity = Gravity.CENTER
+    background = GradientDrawable().apply {
+        setColor(greenDark)
+        cornerRadius = 24f
+        setStroke(3, greenBright)
+    }
+    layoutParams = LinearLayout.LayoutParams(156, 156).apply {
+        bottomMargin = 24
+    }
+}
+
+val capaTitulo = TextView(this).apply {
+    text = "Taevy AFS"
+    setTextColor(Color.WHITE)
+    textSize = 26f
+    setTypeface(null, Typeface.BOLD)
+    gravity = Gravity.CENTER
+}
+
+val capaVersao = TextView(this).apply {
+    text = "v1.1  •  Gerenciador & Editor AFS"
+    setTextColor(Color.parseColor("#A7F3D0"))
+    textSize = 13f
+    gravity = Gravity.CENTER
+    layoutParams = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT
+    ).apply {
+        topMargin = 10
+        bottomMargin = 32
+    }
+}
+
+val btnEntrar = createGreenGradientButton("ENTRAR").apply {
+    setOnClickListener { capaOverlay.visibility = View.GONE }
+}
+
+capaCard.addView(capaBadge)
+capaCard.addView(capaTitulo)
+capaCard.addView(capaVersao)
+capaCard.addView(btnEntrar)
+capaOverlay.addView(capaCard)
