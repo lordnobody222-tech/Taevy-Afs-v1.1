@@ -135,8 +135,8 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#88000000"))
             layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
 
@@ -747,4 +747,263 @@ class MainActivity : AppCompatActivity() {
             val split = docId.split(":")
             val type = split.firstOrNull() ?: return null
             val relPath = if (split.size > 1) split[1] else ""
-            val baseDir = if (type.equals("primary", ignoreCase =
+            val baseDir = if (type.equals("primary", ignoreCase = true)) {
+                Environment.getExternalStorageDirectory()
+            } else {
+                File("/storage/$type")
+            }
+            val full = if (relPath.isBlank()) baseDir else File(baseDir, relPath)
+            full.absolutePath
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun copyUriToTemp(uri: Uri): File? {
+        return try {
+            val tempFile = File(cacheDir, "ref_${System.currentTimeMillis()}.afs")
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return null
+            tempFile
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun startExtractSingleEntryTask(archive: AfsArchive, entry: AfsEntry, outFile: File) {
+        if (isTaskRunning) {
+            toast("Já existe uma tarefa em execução.")
+            return
+        }
+        showProgressDialog("A extrair ${entry.name}", archive.file.name)
+        thread(start = true) {
+            try {
+                archive.extractEntry(entry, outFile, cancelFlag)
+                runOnUiThread {
+                    hideProgressDialog()
+                    refreshListing()
+                    toast("Extraído: ${outFile.name}")
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    hideProgressDialog()
+                    toast("Erro: ${e.message}")
+                }
+            }
+        }
+    }
+
+    private fun startExtractTask(afsFile: File, destDir: File) {
+        if (isTaskRunning) {
+            toast("Já existe uma tarefa em execução.")
+            return
+        }
+        val archive = AfsArchive.open(afsFile)
+        if (archive.entries.isEmpty()) {
+            toast("Sem entradas AFS válidas.")
+            return
+        }
+        val outFolder = File(destDir, "${afsFile.nameWithoutExtension}_extraido")
+        outFolder.mkdirs()
+
+        showProgressDialog("A extrair ${afsFile.name}", outFolder.absolutePath)
+        thread(start = true) {
+            val total = archive.entries.size
+            for ((idx, entry) in archive.entries.withIndex()) {
+                if (cancelFlag.get()) break
+                archive.extractEntry(entry, File(outFolder, entry.name), cancelFlag)
+                val pct = (((idx + 1) * 100f) / total).toInt()
+                runOnUiThread {
+                    updateProgress(pct, entry.name)
+                }
+            }
+            runOnUiThread {
+                hideProgressDialog()
+                refreshListing()
+                toast(if (cancelFlag.get()) "Extração cancelada." else "Extração concluída.")
+            }
+        }
+    }
+
+    private fun startRebuildTask(refAfs: File, sourceDir: File) {
+        if (isTaskRunning) {
+            toast("Já existe uma tarefa em execução.")
+            return
+        }
+        val archive = AfsArchive.open(refAfs)
+        if (archive.entries.isEmpty()) {
+            toast("AFS de referência inválido.")
+            return
+        }
+        val outFile = File(currentDir, "${sourceDir.name}_reconstruido.afs")
+        showProgressDialog("A reconstruir AFS", outFile.name)
+
+        thread(start = true) {
+            try {
+                val total = archive.entries.size
+                val headerSize = 8L + total.toLong() * 8L
+                val offsets = LongArray(total)
+                val sizes = LongArray(total)
+                var cursor = headerSize
+
+                for (i in 0 until total) {
+                    if (cancelFlag.get()) break
+                    val expectedName = archive.entries[i].name
+                    val candidate = File(sourceDir, expectedName)
+                    val dataSize = if (candidate.exists() && candidate.isFile) {
+                        candidate.length()
+                    } else {
+                        archive.entries[i].size
+                    }
+                    offsets[i] = cursor
+                    sizes[i] = dataSize
+                    cursor += dataSize
+                }
+
+                FileOutputStream(outFile).use { fos ->
+                    fos.write("AFS\u0000".toByteArray(StandardCharsets.US_ASCII))
+                    fos.write(intToLE(total))
+                    for (i in 0 until total) {
+                        fos.write(intToLE(offsets[i].toInt()))
+                        fos.write(intToLE(sizes[i].toInt()))
+                    }
+
+                    val buffer = ByteArray(64 * 1024)
+                    for (i in 0 until total) {
+                        if (cancelFlag.get()) break
+                        val expectedName = archive.entries[i].name
+                        val candidate = File(sourceDir, expectedName)
+                        if (candidate.exists() && candidate.isFile) {
+                            FileInputStream(candidate).use { fis ->
+                                while (true) {
+                                    val r = fis.read(buffer)
+                                    if (r <= 0) break
+                                    fos.write(buffer, 0, r)
+                                }
+                            }
+                        } else {
+                            val tempEntryFile = File(cacheDir, "fallback_$i.bin")
+                            archive.extractEntry(archive.entries[i], tempEntryFile, cancelFlag)
+                            FileInputStream(tempEntryFile).use { fis ->
+                                while (true) {
+                                    val r = fis.read(buffer)
+                                    if (r <= 0) break
+                                    fos.write(buffer, 0, r)
+                                }
+                            }
+                            tempEntryFile.delete()
+                        }
+                        val pct = (((i + 1) * 100f) / total).toInt()
+                        runOnUiThread {
+                            updateProgress(pct, expectedName)
+                        }
+                    }
+                }
+
+                runOnUiThread {
+                    hideProgressDialog()
+                    refreshListing()
+                    toast(if (cancelFlag.get()) "Reconstrução cancelada." else "AFS criado: ${outFile.name}")
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    hideProgressDialog()
+                    toast("Erro ao reconstruir: ${e.message}")
+                }
+            }
+        }
+    }
+
+    private fun intToLE(value: Int): ByteArray {
+        return ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(value).array()
+    }
+
+    private fun showProgressDialog(title: String, subtitle: String) {
+        cancelFlag.set(false)
+        isTaskRunning = true
+        miniProgressBar.visibility = View.GONE
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(36, 28, 36, 20)
+            setBackgroundColor(Color.parseColor("#0A120D"))
+        }
+
+        val tView = TextView(this).apply {
+            text = title
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+        }
+        val sView = TextView(this).apply {
+            text = subtitle
+            setTextColor(Color.parseColor("#9CA3AF"))
+            textSize = 12f
+        }
+        val pBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+        }
+        val pctView = TextView(this).apply {
+            text = "0%"
+            setTextColor(greenBright)
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+        }
+
+        container.addView(tView)
+        container.addView(sView)
+        container.addView(pBar)
+        container.addView(pctView)
+
+        tvDialogTitle = tView
+        tvDialogSub = sView
+        progressBarWidget = pBar
+        tvPercent = pctView
+
+        progressDialog = AlertDialog.Builder(this)
+            .setView(container)
+            .setCancelable(false)
+            .setPositiveButton("Ocultar") { _, _ ->
+                progressDialog?.dismiss()
+                if (isTaskRunning) {
+                    miniProgressBar.visibility = View.VISIBLE
+                }
+            }
+            .setNegativeButton("Cancelar") { _, _ ->
+                cancelFlag.set(true)
+            }
+            .create().apply {
+                show()
+            }
+    }
+
+    private fun updateProgress(percent: Int, currentName: String) {
+        progressBarWidget?.progress = percent
+        tvPercent?.text = "$percent%"
+        tvDialogSub?.text = currentName
+        tvMiniProgress.text = "${titleOrDefault()} — $percent% (Toque para abrir)"
+    }
+
+    private fun titleOrDefault(): String = tvDialogTitle?.text?.toString() ?: "A processar"
+
+    private fun hideProgressDialog() {
+        isTaskRunning = false
+        miniProgressBar.visibility = View.GONE
+        progressDialog?.dismiss()
+        progressDialog = null
+    }
+
+    private fun formatSize(bytes: Long): String {
+        if (bytes < 1024L) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
+        val mb = kb / 1024.0
+        if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+        val gb = mb / 1024.0
+        return String.format(Locale.US, "%.2f GB", gb)
+    }
+}
