@@ -20,11 +20,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
@@ -135,8 +131,8 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#88000000"))
             layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
             )
         }
 
@@ -482,15 +478,15 @@ class MainActivity : AppCompatActivity() {
     private fun refreshListing() {
         val archive = viewingArchive
         if (archive != null) {
-            tvPathHeader.text = archive.file.absolutePath
+            tvPathHeader.text = viewingAfsFile?.absolutePath ?: currentDir.absolutePath
             val items = archive.entries.map { entry ->
-                "${entry.name}  (${formatSize(entry.size)})"
+                val label = entry.sanitizedName.ifBlank { entry.name }
+                "$label  (${formatSize(entry.size)})"
             }
             listView.adapter = createDarkAdapter(items)
             listView.setOnItemClickListener { _, _, position, _ ->
                 val entry = archive.entries.getOrNull(position) ?: return@setOnItemClickListener
-                val outFile = File(currentDir, entry.name)
-                startExtractSingleEntryTask(archive, entry, outFile)
+                startExtractSingleEntryTask(archive, entry, currentDir)
             }
             listView.setOnItemLongClickListener { _, _, position, _ ->
                 val entry = archive.entries.getOrNull(position) ?: return@setOnItemLongClickListener true
@@ -545,15 +541,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openAfsArchive(file: File) {
-        val archive = AfsArchive.open(file)
-        if (archive.entries.isEmpty()) {
-            toast("Nenhum cabeçalho AFS válido detetado em ${file.name}.")
-            return
+        try {
+            val archive = AfsArchive(file)
+            archive.inspect()
+            if (archive.entries.isEmpty()) {
+                toast("Nenhum cabeçalho AFS válido detetado em ${file.name}.")
+                return
+            }
+            viewingArchive = archive
+            viewingAfsFile = file
+            refreshListing()
+            toast("${archive.entries.size} entradas encontradas.")
+        } catch (e: Exception) {
+            toast("Erro ao abrir ${file.name}: ${e.message}")
         }
-        viewingArchive = archive
-        viewingAfsFile = file
-        refreshListing()
-        toast("${archive.entries.size} entradas encontradas.")
     }
 
     private fun showFileOptionsDialog(file: File) {
@@ -604,11 +605,12 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showEntryOptionsDialog(archive: AfsArchive, entry: AfsEntry) {
+    private fun showEntryOptionsDialog(archive: AfsArchive, entry: AfsEntryInfo) {
+        val entryName = entry.sanitizedName.ifBlank { entry.name }
         AlertDialog.Builder(this)
-            .setTitle(entry.name)
+            .setTitle(entryName)
             .setItems(arrayOf("Extrair para pasta atual (${currentDir.name})")) { _, _ ->
-                startExtractSingleEntryTask(archive, entry, File(currentDir, entry.name))
+                startExtractSingleEntryTask(archive, entry, currentDir)
             }
             .show()
     }
@@ -773,19 +775,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startExtractSingleEntryTask(archive: AfsArchive, entry: AfsEntry, outFile: File) {
+    private fun startExtractSingleEntryTask(archive: AfsArchive, entry: AfsEntryInfo, outDir: File) {
         if (isTaskRunning) {
             toast("Já existe uma tarefa em execução.")
             return
         }
-        showProgressDialog("A extrair ${entry.name}", archive.file.name)
+        val label = entry.sanitizedName.ifBlank { entry.name }
+        showProgressDialog("A extrair $label", outDir.name)
         thread(start = true) {
             try {
-                archive.extractEntry(entry, outFile, cancelFlag)
+                val outFile = archive.extractSingleEntry(entry, outDir)
                 runOnUiThread {
                     hideProgressDialog()
                     refreshListing()
-                    toast("Extraído: ${outFile.name}")
+                    if (outFile != null) {
+                        toast("Extraído: ${outFile.name}")
+                    } else {
+                        toast("Entrada vazia ou nula.")
+                    }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -801,7 +808,13 @@ class MainActivity : AppCompatActivity() {
             toast("Já existe uma tarefa em execução.")
             return
         }
-        val archive = AfsArchive.open(afsFile)
+        val archive = AfsArchive(afsFile)
+        try {
+            archive.inspect()
+        } catch (e: Exception) {
+            toast("Erro ao ler AFS: ${e.message}")
+            return
+        }
         if (archive.entries.isEmpty()) {
             toast("Sem entradas AFS válidas.")
             return
@@ -811,19 +824,26 @@ class MainActivity : AppCompatActivity() {
 
         showProgressDialog("A extrair ${afsFile.name}", outFolder.absolutePath)
         thread(start = true) {
-            val total = archive.entries.size
-            for ((idx, entry) in archive.entries.withIndex()) {
-                if (cancelFlag.get()) break
-                archive.extractEntry(entry, File(outFolder, entry.name), cancelFlag)
-                val pct = (((idx + 1) * 100f) / total).toInt()
-                runOnUiThread {
-                    updateProgress(pct, entry.name)
+            val ok = archive.extractAllTo(
+                outputDir = outFolder,
+                isCancelled = { cancelFlag.get() },
+                onProgress = { current, total, name ->
+                    val pct = ((current * 100f) / total.coerceAtLeast(1)).toInt()
+                    runOnUiThread {
+                        updateProgress(pct, name)
+                    }
                 }
-            }
+            )
             runOnUiThread {
                 hideProgressDialog()
                 refreshListing()
-                toast(if (cancelFlag.get()) "Extração cancelada." else "Extração concluída.")
+                toast(
+                    when {
+                        cancelFlag.get() -> "Extração cancelada."
+                        ok -> "Extração concluída."
+                        else -> "Extração incompleta."
+                    }
+                )
             }
         }
     }
@@ -833,7 +853,13 @@ class MainActivity : AppCompatActivity() {
             toast("Já existe uma tarefa em execução.")
             return
         }
-        val archive = AfsArchive.open(refAfs)
+        val archive = AfsArchive(refAfs)
+        try {
+            archive.inspect()
+        } catch (e: Exception) {
+            toast("AFS de referência inválido: ${e.message}")
+            return
+        }
         if (archive.entries.isEmpty()) {
             toast("AFS de referência inválido.")
             return
@@ -843,70 +869,27 @@ class MainActivity : AppCompatActivity() {
 
         thread(start = true) {
             try {
-                val total = archive.entries.size
-                val headerSize = 8L + total.toLong() * 8L
-                val offsets = LongArray(total)
-                val sizes = LongArray(total)
-                var cursor = headerSize
-
-                for (i in 0 until total) {
-                    if (cancelFlag.get()) break
-                    val expectedName = archive.entries[i].name
-                    val candidate = File(sourceDir, expectedName)
-                    val dataSize = if (candidate.exists() && candidate.isFile) {
-                        candidate.length()
-                    } else {
-                        archive.entries[i].size
-                    }
-                    offsets[i] = cursor
-                    sizes[i] = dataSize
-                    cursor += dataSize
-                }
-
-                FileOutputStream(outFile).use { fos ->
-                    fos.write("AFS\u0000".toByteArray(StandardCharsets.US_ASCII))
-                    fos.write(intToLE(total))
-                    for (i in 0 until total) {
-                        fos.write(intToLE(offsets[i].toInt()))
-                        fos.write(intToLE(sizes[i].toInt()))
-                    }
-
-                    val buffer = ByteArray(64 * 1024)
-                    for (i in 0 until total) {
-                        if (cancelFlag.get()) break
-                        val expectedName = archive.entries[i].name
-                        val candidate = File(sourceDir, expectedName)
-                        if (candidate.exists() && candidate.isFile) {
-                            FileInputStream(candidate).use { fis ->
-                                while (true) {
-                                    val r = fis.read(buffer)
-                                    if (r <= 0) break
-                                    fos.write(buffer, 0, r)
-                                }
-                            }
-                        } else {
-                            val tempEntryFile = File(cacheDir, "fallback_$i.bin")
-                            archive.extractEntry(archive.entries[i], tempEntryFile, cancelFlag)
-                            FileInputStream(tempEntryFile).use { fis ->
-                                while (true) {
-                                    val r = fis.read(buffer)
-                                    if (r <= 0) break
-                                    fos.write(buffer, 0, r)
-                                }
-                            }
-                            tempEntryFile.delete()
-                        }
-                        val pct = (((i + 1) * 100f) / total).toInt()
+                val ok = archive.rebuildFromDirectory(
+                    inputDir = sourceDir,
+                    outputAfsFile = outFile,
+                    isCancelled = { cancelFlag.get() },
+                    onProgress = { current, total, name ->
+                        val pct = ((current * 100f) / total.coerceAtLeast(1)).toInt()
                         runOnUiThread {
-                            updateProgress(pct, expectedName)
+                            updateProgress(pct, name)
                         }
                     }
-                }
-
+                )
                 runOnUiThread {
                     hideProgressDialog()
                     refreshListing()
-                    toast(if (cancelFlag.get()) "Reconstrução cancelada." else "AFS criado: ${outFile.name}")
+                    toast(
+                        when {
+                            cancelFlag.get() -> "Reconstrução cancelada."
+                            ok -> "AFS criado: ${outFile.name}"
+                            else -> "Reconstrução cancelada."
+                        }
+                    )
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -915,10 +898,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-    }
-
-    private fun intToLE(value: Int): ByteArray {
-        return ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(value).array()
     }
 
     private fun showProgressDialog(title: String, subtitle: String) {
