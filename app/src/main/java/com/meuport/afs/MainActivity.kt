@@ -5,7 +5,6 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -39,7 +38,6 @@ class MainActivity : AppCompatActivity() {
     private var viewingAfsFile: File? = null
     private var clipboardItem: ClipboardItem? = null
 
-    private var bgVideoView: VideoView? = null
     private lateinit var tvPathHeader: TextView
     private lateinit var listView: ListView
     private lateinit var miniProgressBar: LinearLayout
@@ -110,29 +108,12 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        val videoView = VideoView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-            val rawId = resources.getIdentifier("fundo_taevy", "raw", packageName)
-            if (rawId != 0) {
-                setVideoURI(Uri.parse("android.resource://$packageName/$rawId"))
-                setOnPreparedListener { mp: MediaPlayer ->
-                    mp.isLooping = true
-                    mp.setVolume(0f, 0f)
-                    start()
-                }
-            }
-        }
-        bgVideoView = videoView
-
         val mainColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#88000000"))
             layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
 
@@ -343,7 +324,6 @@ class MainActivity : AppCompatActivity() {
         fabContainer.addView(fabMenuPanel)
         fabContainer.addView(btnFabToggle)
 
-        rootFrame.addView(videoView)
         rootFrame.addView(mainColumn)
         rootFrame.addView(fabContainer)
 
@@ -364,13 +344,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        bgVideoView?.start()
         refreshListing()
-    }
-
-    override fun onPause() {
-        super.onPause()
-        bgVideoView?.pause()
     }
 
     private fun toast(msg: String) {
@@ -985,4 +959,4 @@ class MainActivity : AppCompatActivity() {
         val gb = mb / 1024.0
         return String.format(Locale.US, "%.2f GB", gb)
     }
-}
+} 
